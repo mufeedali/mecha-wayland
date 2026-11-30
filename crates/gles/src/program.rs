@@ -66,7 +66,7 @@ void main() {
 }
 "#;
 
-/// One source, four programs: each is compiled with `SHADER` defined to
+/// One source, five programs: each is compiled with `SHADER` defined to
 /// one [`Shader`] and keeps only that kind's work, so a pixel of a plain
 /// fill never pays for the rounded-box distance or a texture fetch.
 const FRAGMENT: &str = r#"precision highp float;
@@ -110,12 +110,6 @@ float corner_radius(vec4 radii, vec2 p) {
                      : (p.y < 0.0 ? radii.y : radii.z);
 }
 
-// The coverage of the rect's own square edge: 1 inside, a ramp across
-// a fractional edge.
-float square_coverage() {
-    return 1.0 - smoothstep(-0.5, 0.5, sd_box(v_local, v_half, 0.0));
-}
-
 void write(vec4 color, float coverage) {
     float a = color.a * coverage;
     if (u_opaque) {
@@ -130,11 +124,20 @@ void write(vec4 color, float coverage) {
 }
 
 #if SHADER == 0
-// Fill: no corner, no border, no tile.
+// Flat: a Solid whose colour is opaque. `write` at alpha one gives the
+// colour itself in either pass, whatever is under it, so it is the
+// colour: the most of a window's pixels, at the least cost.
 void main() {
-    write(v_color, square_coverage());
+    frag = vec4(v_color.rgb, 1.0);
 }
-#elif SHADER == 3
+#elif SHADER == 1
+// Solid: no corner, no border, no tile. Every pixel it reaches is a
+// whole pixel of the rect, so the coverage is 1 and where the pixel sits
+// in the rect never matters.
+void main() {
+    write(v_color, 1.0);
+}
+#elif SHADER == 4
 // Box: rounded corners, a border, or both.
 void main() {
     float r = corner_radius(v_radii, v_local);
@@ -152,12 +155,13 @@ void main() {
     float in_border = smoothstep(-0.5, 0.5, sd_box(pi, inner_half, ri));
     write(mix(v_color, v_border_color, in_border), coverage);
 }
-#elif SHADER == 1
-// Sprite: a coverage tile, tinted.
+#elif SHADER == 2
+// Sprite: a coverage tile, tinted. Its rect has no corner and lies on
+// whole pixels, so the tile's coverage is all the coverage there is.
 void main() {
     vec3 uvw = vec3(v_uv, float(v_layer));
     float m = v_class == 0 ? textureLod(u_mono, uvw, 0.0).r : texture(u_mono, uvw).r;
-    write(vec4(v_color.rgb, v_color.a * m), square_coverage());
+    write(vec4(v_color.rgb, v_color.a * m), 1.0);
 }
 #else
 // Image: a colour tile with rounded corners.
@@ -181,16 +185,34 @@ void main() {
 /// down before the box program runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Shader {
-    Fill = 0,
-    Sprite = 1,
-    Image = 2,
-    Box = 3,
+    Flat = 0,
+    Solid = 1,
+    Sprite = 2,
+    Image = 3,
+    Box = 4,
 }
 
 impl Shader {
-    pub(crate) const ALL: [Shader; 4] = [Shader::Fill, Shader::Sprite, Shader::Image, Shader::Box];
+    pub(crate) const ALL: [Shader; 5] = [
+        Shader::Flat,
+        Shader::Solid,
+        Shader::Sprite,
+        Shader::Image,
+        Shader::Box,
+    ];
 
+    /// A square, borderless quad is a fill: [`Shader::Flat`] if its colour
+    /// is opaque, else [`Shader::Solid`]. Neither works out an edge's
+    /// coverage, which `render::Command::rect` lying on whole pixels
+    /// leaves them none to.
     pub(crate) fn of(c: &render::Command) -> Shader {
+        debug_assert!(
+            [c.rect.x(), c.rect.y(), c.rect.width(), c.rect.height()]
+                .iter()
+                .all(|v| v.fract() == 0.0),
+            "gles: a command's rect lies on whole pixels: {:?}",
+            c.rect
+        );
         match c.kind() {
             render::Command::SPRITE => Shader::Sprite,
             render::Command::IMAGE => Shader::Image,
@@ -202,8 +224,10 @@ impl Shader {
                     && r.bottom_right == 0.0
                     && r.bottom_left == 0.0;
                 let borderless = b.top == 0.0 && b.right == 0.0 && b.bottom == 0.0 && b.left == 0.0;
-                if square && borderless {
-                    Shader::Fill
+                if square && borderless && c.color.a >= 1.0 {
+                    Shader::Flat
+                } else if square && borderless {
+                    Shader::Solid
                 } else {
                     Shader::Box
                 }
@@ -224,12 +248,12 @@ pub(crate) struct Variant {
     pub(crate) u_page: Option<glow::UniformLocation>,
 }
 
-/// The four programs, one per [`Shader`], over one VAO and one VBO.
+/// The five programs, one per [`Shader`], over one VAO and one VBO.
 /// Nothing here is rebound after `new`.
 pub(crate) struct Programs {
     pub(crate) vao: glow::VertexArray,
     pub(crate) vbo: glow::Buffer,
-    by: [Variant; 4],
+    by: [Variant; 5],
 }
 
 fn compile(gl: &glow::Context, kind: u32, src: &str, name: &str) -> glow::Shader {
@@ -319,7 +343,7 @@ impl Programs {
     }
 
     /// Every program, for uniforms they all share.
-    pub(crate) fn all(&self) -> &[Variant; 4] {
+    pub(crate) fn all(&self) -> &[Variant; 5] {
         &self.by
     }
 
@@ -365,3 +389,42 @@ impl Programs {
 /// strides through it by [`Programs::STRIDE`]; the two must be the same
 /// number, and this fails the build the day they are not.
 const _: () = assert!(Programs::STRIDE as usize == std::mem::size_of::<render::Command>());
+
+#[cfg(test)]
+mod tests {
+    use atlas::{AtlasId, AtlasTile};
+    use geometry::{Color, Corners, Insets, Rect};
+    use render::Command;
+
+    use super::Shader;
+
+    fn quad(rect: Rect, radius: f32, border: f32) -> Command {
+        Command {
+            rect,
+            z: 0.0,
+            color: Color::WHITE,
+            border_color: Color::WHITE,
+            background: Color::BLACK,
+            radii: Corners::all(radius),
+            border: Insets::all(border),
+            tile: AtlasTile {
+                atlas: AtlasId(0),
+                bounds: Rect::ZERO,
+            },
+            flags: Command::pack(Command::QUAD, true, false, 1.0),
+            clip: rect,
+        }
+    }
+
+    #[test]
+    fn a_square_fill_is_flat_when_opaque_and_else_solid() {
+        let fill = quad(Rect::new(1.0, 2.0, 4.0, 3.0), 0.0, 0.0);
+        assert_eq!(Shader::of(&fill), Shader::Flat, "opaque");
+        let mut see_through = fill;
+        see_through.color = Color::rgba(1.0, 1.0, 1.0, 0.5);
+        assert_eq!(Shader::of(&see_through), Shader::Solid, "translucent");
+        let whole = Rect::new(0.0, 0.0, 8.0, 8.0);
+        assert_eq!(Shader::of(&quad(whole, 2.0, 0.0)), Shader::Box, "a corner");
+        assert_eq!(Shader::of(&quad(whole, 0.0, 1.0)), Shader::Box, "a border");
+    }
+}
