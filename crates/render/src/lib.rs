@@ -160,6 +160,10 @@ pub mod prelude {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Command {
+    /// On whole device pixels, every edge: the walk rounds layout rects to
+    /// pixels and a quad's interior inward to them. A backend relies on it,
+    /// so a pixel it reaches is a whole pixel of the rect and a square
+    /// edge needs no coverage of its own.
     pub rect: Rect,
     /// `2 * preorder index`; a quad interior takes the odd value above its
     /// node. Higher is nearer. An integer held in an `f32`.

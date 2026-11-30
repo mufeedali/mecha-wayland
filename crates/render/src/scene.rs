@@ -42,6 +42,9 @@ pub(crate) struct Scene {
     /// No frame has been walked yet.
     fresh: bool,
     queue: Queue,
+    /// The rects `queue` has still to fit into its scissor, kept so a
+    /// frame does not allocate the list.
+    pending: Vec<Rect>,
     /// This walk changed nothing but one viewport's scroll, so far.
     pub(crate) pure: bool,
     /// The viewport whose scroll moved this walk.
@@ -102,6 +105,7 @@ impl Scene {
             buffers,
             fresh: true,
             queue: Queue::default(),
+            pending: Vec::new(),
             pure: false,
             mover: None,
             viewed: Vec::new(),
@@ -229,11 +233,13 @@ impl Scene {
     /// newest `age` frames' damage, or the window when `age` is 0 or past
     /// the frames held; each pass gets the commands that touch it.
     ///
-    /// The union is one pass, newest frame first and push order within a
-    /// frame: a rect is dropped when a rect already kept contains it; a
-    /// kept rect is not removed when a later, larger one arrives. So a
+    /// The scissor's rects never overlap, so every pixel is cleared and
+    /// drawn once (a backend draws each rect on its own, and a translucent
+    /// command drawn twice over a pixel would blend twice). They are
+    /// gathered newest frame first, in push order within a frame, each
+    /// rounded out to whole pixels and fitted in by [`add_disjoint`]. So a
     /// widget repainting every frame is cleared and drawn once, not once
-    /// per age.
+    /// per age, and a move's old and new bounds become one rect.
     pub(crate) fn queue(&mut self, age: usize) -> &Queue {
         let window = self.window_rect();
         let q = &mut self.queue;
@@ -245,9 +251,7 @@ impl Scene {
         if age >= 1 && age <= self.history.len() {
             for list in self.history.iter().take(age) {
                 for r in list.iter().copied() {
-                    if !q.scissor.iter().any(|kept| rect::contains(*kept, r)) {
-                        q.scissor.push(r);
-                    }
+                    add_disjoint(&mut q.scissor, &mut self.pending, whole(r));
                 }
             }
             collapse(&mut q.scissor);
@@ -368,6 +372,47 @@ fn clamp(rects: &mut Vec<Rect>, window: Rect) {
     });
 }
 
+/// `r` rounded out to whole pixels, as a scissor takes it.
+fn whole(r: Rect) -> Rect {
+    let (x0, y0) = (r.x().floor(), r.y().floor());
+    Rect::new(x0, y0, r.right().ceil() - x0, r.bottom().ceil() - y0)
+}
+
+fn area(r: Rect) -> f32 {
+    r.width() * r.height()
+}
+
+/// Fit `r` into `kept`, whose rects don't overlap, so that they still
+/// don't. A rect within a kept one adds nothing. One overlapping a kept
+/// rect merges with it when their bounding rect is no larger than the two
+/// drawn apart, the overlap twice (the bounding rect then goes in afresh,
+/// since it can reach others); otherwise only the parts of `r` around
+/// the kept rect go in, each fitted the same way. `pending` is the work
+/// list, empty between calls.
+fn add_disjoint(kept: &mut Vec<Rect>, pending: &mut Vec<Rect>, r: Rect) {
+    pending.push(r);
+    while let Some(r) = pending.pop() {
+        if r.is_empty() {
+            continue;
+        }
+        let Some(i) = kept.iter().position(|k| rect::intersects(*k, r)) else {
+            kept.push(r);
+            continue;
+        };
+        let k = kept[i];
+        if rect::contains(k, r) {
+            continue;
+        }
+        let bounds = rect::union(k, r);
+        if area(bounds) <= area(k) + area(r) {
+            kept.remove(i);
+            pending.push(bounds);
+        } else {
+            pending.extend(around(r, k));
+        }
+    }
+}
+
 /// Past `MAX_RECTS`, one bounding rect.
 fn collapse(rects: &mut Vec<Rect>) {
     if rects.len() > MAX_RECTS {
@@ -440,8 +485,8 @@ mod tests {
         assert_eq!(s.queue(1).scissor, vec![a]);
         assert_eq!(
             s.queue(2).scissor,
-            vec![a, WINDOW],
-            "the first frame is still held"
+            vec![WINDOW],
+            "the first frame is still held, and a is within it"
         );
         s.begin(WINDOW.size, 1.0, Color::BLACK);
         s.damage.push(b);
@@ -453,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn the_union_drops_a_rect_another_contains() {
+    fn the_union_keeps_a_rect_another_contains_once() {
         let a = Rect::new(0.0, 0.0, 20.0, 20.0);
         let inner = Rect::new(5.0, 5.0, 5.0, 5.0);
         let mut s = Scene::new(3);
@@ -466,13 +511,13 @@ mod tests {
         }
         assert_eq!(
             s.queue(3).scissor,
-            vec![inner, a],
-            "newest first; the second a is the first one again"
+            vec![a],
+            "the second a is the first one again, and inner is within it"
         );
         assert_eq!(
             s.queue(2).scissor,
-            vec![inner, a],
-            "a is kept though it arrived after the rect it contains"
+            vec![a],
+            "a takes inner's place though it arrived after it"
         );
 
         // One frame's own list is deduplicated the same way.
@@ -481,6 +526,78 @@ mod tests {
         s.damage.push(inner);
         s.finish(false, 1);
         assert_eq!(s.queue(1).scissor, vec![a], "inner is inside a");
+    }
+
+    /// No two rects of the scissor share a pixel.
+    fn disjoint(rects: &[Rect]) -> bool {
+        rects
+            .iter()
+            .enumerate()
+            .all(|(i, a)| rects[i + 1..].iter().all(|b| !rect::intersects(*a, *b)))
+    }
+
+    #[test]
+    fn a_moved_rect_and_where_it_was_are_one_rect() {
+        let mut s = scene();
+        let was = Rect::new(0.0, 4.0, 100.0, 40.0);
+        let now = Rect::new(0.0, 0.0, 100.0, 40.0);
+        s.begin(WINDOW.size, 1.0, Color::BLACK);
+        s.damage.push(was);
+        s.damage.push(now);
+        s.finish(false, 1);
+        assert_eq!(s.queue(1).scissor, vec![Rect::new(0.0, 0.0, 100.0, 44.0)]);
+    }
+
+    #[test]
+    fn overlapping_rects_split_where_their_bounds_would_cost_more() {
+        let mut s = scene();
+        // An L: their bounding rect is far larger than the two.
+        let wide = Rect::new(0.0, 0.0, 100.0, 10.0);
+        let tall = Rect::new(0.0, 5.0, 10.0, 45.0);
+        s.begin(WINDOW.size, 1.0, Color::BLACK);
+        s.damage.push(wide);
+        s.damage.push(tall);
+        s.finish(false, 1);
+        let scissor = &s.queue(1).scissor;
+        assert!(disjoint(scissor), "{scissor:?}");
+        assert_eq!(
+            scissor,
+            &vec![wide, Rect::new(0.0, 10.0, 10.0, 40.0)],
+            "the tall one less the wide one"
+        );
+        let covered: f32 = scissor.iter().map(|r| area(*r)).sum();
+        assert_eq!(covered, area(wide) + area(tall) - 50.0, "the overlap once");
+    }
+
+    #[test]
+    fn the_scissor_never_overlaps_and_is_in_whole_pixels() {
+        let mut s = scene();
+        s.begin(WINDOW.size, 1.0, Color::BLACK);
+        for r in [
+            Rect::new(10.5, 10.25, 20.0, 5.0),
+            Rect::new(25.0, 0.0, 3.0, 40.0),
+            Rect::new(0.0, 12.0, 60.0, 2.0),
+            Rect::new(5.0, 30.0, 50.0, 10.0),
+        ] {
+            s.damage.push(r);
+        }
+        s.finish(false, 1);
+        let scissor = &s.queue(1).scissor;
+        assert!(disjoint(scissor), "{scissor:?}");
+        for r in scissor {
+            assert_eq!(*r, whole(*r), "{r:?} is in whole pixels");
+        }
+        // Every pixel damaged is in the scissor.
+        for (x, y) in [
+            (10.6, 10.3),
+            (30.4, 15.2),
+            (26.0, 39.0),
+            (0.5, 13.5),
+            (54.5, 39.5),
+        ] {
+            let p = Rect::new(x, y, 0.1, 0.1);
+            assert!(scissor.iter().any(|r| rect::contains(*r, p)), "({x}, {y})");
+        }
     }
 
     #[test]

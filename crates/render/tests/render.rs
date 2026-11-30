@@ -664,6 +664,36 @@ fn scale_two_doubles_every_rect_radius_and_width_and_the_window() {
     );
 }
 
+#[test]
+fn at_a_fractional_scale_every_command_lies_on_whole_pixels() {
+    let mut app = app();
+    let win = app.spawn(app.root(), a_window());
+    panel_with_text(
+        &mut app,
+        win,
+        Quad::new(RED).radius(3.0).border(1.0, GREEN),
+        vec![glyph(2.0, 3.0, Color::WHITE)],
+    );
+    app.tick();
+    app.emit(ScaleFactorChanged { scale: 2.75 }, win);
+    app.flush();
+
+    let q = queue(&mut app, win.id(), 1);
+    let whole = |r: Rect| {
+        [r.x(), r.y(), r.width(), r.height()]
+            .iter()
+            .all(|v| v.fract() == 0.0)
+    };
+    for c in q.opaque.commands.iter().chain(&q.translucent.commands) {
+        assert!(whole(c.rect), "{:?} lies on whole pixels", c.rect);
+    }
+    assert_eq!(
+        q.opaque.commands[1].rect,
+        Rect::new(9.0, 9.0, 257.0, 92.0),
+        "the 8.25 px inset rounded inward"
+    );
+}
+
 // ── 10: images ──────────────────────────────────────────────────────────
 
 fn an_image() -> PolychromeSprite {
@@ -830,13 +860,9 @@ fn a_move_damages_old_and_new_for_everything_that_moved() {
     let q = queue(&mut app, win.id(), 1);
     assert_eq!(
         q.scissor,
-        vec![
-            A_RECT,
-            Rect::new(0.0, 10.0, 50.0, 20.0),
-            B_RECT,
-            Rect::new(0.0, 30.0, 50.0, 20.0),
-        ],
-        "A old, A new, B old, B new"
+        vec![Rect::new(0.0, 0.0, 50.0, 50.0)],
+        "A old (0..20), A new (10..30), B old (20..40), B new (30..50), \
+         overlapping, as one rect"
     );
 }
 
@@ -973,8 +999,8 @@ fn a_write_after_the_drain_is_drawn_and_damaged_by_the_frame_that_draws_it() {
     frame(&mut app, win.id());
     assert_eq!(
         queue(&mut app, win.id(), 1).scissor,
-        vec![A_RECT, moved],
-        "old and new, though nothing marked it"
+        vec![moved],
+        "old and new (the new holds the old), though nothing marked it"
     );
 
     app.tick();

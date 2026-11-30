@@ -52,20 +52,35 @@ pub(crate) fn scale_rect(r: Rect, s: f32) -> Rect {
 }
 
 /// The rect inside a quad's edges: inset on every side by the larger of
-/// the greatest radius and the greatest border width. Device values in,
+/// the greatest radius and the greatest border width, then rounded inward
+/// to whole pixels, `Rect::ZERO` when nothing is left. Device values in,
 /// device rect out.
+///
+/// Rounding inward keeps every command on whole pixels and only ever
+/// gives up flat pixels: the flat middle drawn over the quad leaves the
+/// quad's own program to shade them, and a solid handed down knows less.
 pub(crate) fn interior(r: Rect, radii: Corners<f32>, border: Insets<f32>) -> Rect {
     let radius = radii
         .top_left
         .max(radii.top_right)
         .max(radii.bottom_right)
         .max(radii.bottom_left);
-    let width = border
+    let inset = border
         .top
         .max(border.right)
         .max(border.bottom)
-        .max(border.left);
-    r.inset(Insets::all(radius.max(width).max(0.0)))
+        .max(border.left)
+        .max(radius)
+        .max(0.0);
+    let x0 = (r.x() + inset).ceil();
+    let y0 = (r.y() + inset).ceil();
+    let x1 = (r.right() - inset).floor();
+    let y1 = (r.bottom() - inset).floor();
+    if x1 <= x0 || y1 <= y0 {
+        Rect::ZERO
+    } else {
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    }
 }
 
 /// A border a renderer would draw: some width, and a colour with alpha.
@@ -631,6 +646,33 @@ mod tests {
             Rect::new(6.0, 6.0, 88.0, 38.0)
         );
         assert_eq!(interior(r, Corners::all(0.0), Insets::all(0.0)), r);
+    }
+
+    #[test]
+    fn the_interior_rounds_inward_to_whole_pixels() {
+        // A 6 px radius at scale 2.75 insets by 16.5 device pixels.
+        let r = Rect::new(11.0, 22.0, 110.0, 55.0);
+        assert_eq!(
+            interior(r, Corners::all(6.0 * 2.75), Insets::all(0.0)),
+            Rect::new(28.0, 39.0, 76.0, 21.0)
+        );
+        // An inset that leaves less than a pixel leaves nothing.
+        assert_eq!(
+            interior(
+                Rect::new(0.0, 0.0, 10.0, 10.0),
+                Corners::all(4.6),
+                Insets::all(0.0)
+            ),
+            Rect::ZERO
+        );
+        assert_eq!(
+            interior(
+                Rect::new(0.0, 0.0, 10.0, 10.0),
+                Corners::all(0.0),
+                Insets::all(6.0)
+            ),
+            Rect::ZERO
+        );
     }
 
     #[test]
