@@ -97,6 +97,21 @@ pub enum Display {
     Hidden,
 }
 
+impl Display {
+    /// The default flex display when `shown`, [`Display::Hidden`] when not:
+    /// for a node that is only ever toggled on and off.
+    ///
+    /// ```
+    /// use layout::Display;
+    ///
+    /// assert_eq!(Display::shown(true), Display::Flex);
+    /// assert_eq!(Display::shown(false), Display::Hidden);
+    /// ```
+    pub fn shown(shown: bool) -> Self {
+        if shown { Self::Flex } else { Self::Hidden }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Direction {
     #[default]
