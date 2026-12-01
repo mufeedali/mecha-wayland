@@ -93,7 +93,6 @@ flat in uint v_flags;
 flat in int v_class;
 flat in int v_layer;
 
-uniform bool u_opaque;
 uniform highp sampler2DArray u_mono;
 uniform highp sampler2DArray u_color;
 
@@ -116,23 +115,23 @@ float square_coverage() {
     return 1.0 - smoothstep(-0.5, 0.5, sd_box(v_local, v_half, 0.0));
 }
 
+// Source-over onto the background, premultiplied: an opaque background
+// gives its own mix and alpha one, a transparent one gives the colour at
+// alpha `a`. The translucent pass's background is transparent, so this
+// is its premultiplied colour for blending too.
 void write(vec4 color, float coverage) {
     float a = color.a * coverage;
-    if (u_opaque) {
-        // Source-over onto the background, premultiplied: an opaque
-        // background gives its own mix and alpha one, a transparent one
-        // gives the colour at alpha `a`.
-        vec4 bg = vec4(v_background.rgb * v_background.a, v_background.a);
-        frag = vec4(mix(bg.rgb, color.rgb, a), mix(bg.a, 1.0, a));
-    } else {
-        frag = vec4(color.rgb * a, a);
-    }
+    vec4 bg = vec4(v_background.rgb * v_background.a, v_background.a);
+    frag = vec4(mix(bg.rgb, color.rgb, a), mix(bg.a, 1.0, a));
 }
 
 #if SHADER == 0
-// Fill: no corner, no border, no tile.
+// Fill: no corner, no border, no tile, and no edge ramp: render's fills
+// lie on whole pixels (a quad's rounded rect), so every pixel shaded is
+// wholly inside, or are a box's opaque interior over its own colour,
+// where the ramp would mix that colour with itself.
 void main() {
-    write(v_color, square_coverage());
+    write(v_color, 1.0);
 }
 #elif SHADER == 3
 // Box: rounded corners, a border, or both.
@@ -217,7 +216,6 @@ pub(crate) struct Variant {
     pub(crate) program: glow::Program,
     pub(crate) u_size: Option<glow::UniformLocation>,
     pub(crate) u_depth: Option<glow::UniformLocation>,
-    pub(crate) u_opaque: Option<glow::UniformLocation>,
     /// Written by `textures::Textures::upload`, once the atlas has pages
     /// to describe; zeroed here so an id with no entry maps to class 0,
     /// layer 0.
@@ -281,7 +279,6 @@ fn link(gl: &glow::Context, shader: Shader) -> Variant {
             program,
             u_size: loc("u_size"),
             u_depth: loc("u_depth"),
-            u_opaque: loc("u_opaque"),
             u_page,
         }
     }

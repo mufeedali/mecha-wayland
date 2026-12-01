@@ -95,7 +95,7 @@ pub(crate) fn passes(
         if !q.opaque.scissor.is_empty() {
             gl.depth_mask(true);
             gl.disable(glow::BLEND);
-            runs(gl, p, sorted, 0, &q.opaque.scissor, true);
+            runs(gl, p, sorted, 0, &q.opaque.scissor);
         }
         if !q.translucent.scissor.is_empty() {
             gl.depth_mask(false);
@@ -107,7 +107,6 @@ pub(crate) fn passes(
                 &q.translucent.commands,
                 opaque.len() as i32,
                 &q.translucent.scissor,
-                false,
             );
         }
     }
@@ -122,7 +121,6 @@ unsafe fn runs(
     cmds: &[Command],
     base: i32,
     scissor: &[Rect],
-    opaque: bool,
 ) {
     let mut start = 0;
     while start < cmds.len() {
@@ -135,7 +133,6 @@ unsafe fn runs(
         // SAFETY: as the caller's.
         unsafe {
             gl.use_program(Some(v.program));
-            gl.uniform_1_i32(v.u_opaque.as_ref(), opaque as i32);
             p.point(gl, base + start as i32 * Programs::STRIDE);
             for &r in scissor {
                 let (x, y, w, h) = self::scissor(r);
