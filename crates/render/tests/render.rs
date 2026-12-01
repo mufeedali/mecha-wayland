@@ -830,13 +830,8 @@ fn a_move_damages_old_and_new_for_everything_that_moved() {
     let q = queue(&mut app, win.id(), 1);
     assert_eq!(
         q.scissor,
-        vec![
-            A_RECT,
-            Rect::new(0.0, 10.0, 50.0, 20.0),
-            B_RECT,
-            Rect::new(0.0, 30.0, 50.0, 20.0),
-        ],
-        "A old, A new, B old, B new"
+        vec![Rect::new(0.0, 0.0, 50.0, 50.0)],
+        "A old, A new, B old, B new, joined: each overlaps the next"
     );
 }
 
@@ -973,8 +968,8 @@ fn a_write_after_the_drain_is_drawn_and_damaged_by_the_frame_that_draws_it() {
     frame(&mut app, win.id());
     assert_eq!(
         queue(&mut app, win.id(), 1).scissor,
-        vec![A_RECT, moved],
-        "old and new, though nothing marked it"
+        vec![moved],
+        "old and new, though nothing marked it; the new contains the old"
     );
 
     app.tick();

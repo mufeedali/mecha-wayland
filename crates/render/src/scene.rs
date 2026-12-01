@@ -230,10 +230,9 @@ impl Scene {
     /// the frames held; each pass gets the commands that touch it.
     ///
     /// The union is one pass, newest frame first and push order within a
-    /// frame: a rect is dropped when a rect already kept contains it; a
-    /// kept rect is not removed when a later, larger one arrives. So a
-    /// widget repainting every frame is cleared and drawn once, not once
-    /// per age.
+    /// frame, through [`add`]. So a widget repainting every frame is
+    /// cleared and drawn once, not once per age, and so is one moving:
+    /// its old and new bounds, and its bounds in the frames before, join.
     pub(crate) fn queue(&mut self, age: usize) -> &Queue {
         let window = self.window_rect();
         let q = &mut self.queue;
@@ -245,9 +244,7 @@ impl Scene {
         if age >= 1 && age <= self.history.len() {
             for list in self.history.iter().take(age) {
                 for r in list.iter().copied() {
-                    if !q.scissor.iter().any(|kept| rect::contains(*kept, r)) {
-                        q.scissor.push(r);
-                    }
+                    add(&mut q.scissor, r);
                 }
             }
             collapse(&mut q.scissor);
@@ -368,6 +365,28 @@ fn clamp(rects: &mut Vec<Rect>, window: Rect) {
     });
 }
 
+/// `r` into the scissor `kept`: dropped when a kept rect contains it.
+/// One it overlaps, it joins, when their bounding rect has no more
+/// pixels than the two apart: a backend draws each rect on its own, so
+/// two overlapping rects draw their overlap twice. The joined rect is
+/// added again, as it may reach others, and takes the place of the kept
+/// rects it contains.
+fn add(kept: &mut Vec<Rect>, mut r: Rect) {
+    let area = |r: Rect| r.width() * r.height();
+    loop {
+        if kept.iter().any(|k| rect::contains(*k, r)) {
+            return;
+        }
+        let joins = |k: &Rect| rect::intersects(*k, r) && area(rect::union(*k, r)) <= area(*k) + area(r);
+        match kept.iter().position(joins) {
+            Some(i) => r = rect::union(kept.remove(i), r),
+            None => break,
+        }
+    }
+    kept.retain(|k| !rect::contains(r, *k));
+    kept.push(r);
+}
+
 /// Past `MAX_RECTS`, one bounding rect.
 fn collapse(rects: &mut Vec<Rect>) {
     if rects.len() > MAX_RECTS {
@@ -440,8 +459,8 @@ mod tests {
         assert_eq!(s.queue(1).scissor, vec![a]);
         assert_eq!(
             s.queue(2).scissor,
-            vec![a, WINDOW],
-            "the first frame is still held"
+            vec![WINDOW],
+            "the first frame is still held, and a is within it"
         );
         s.begin(WINDOW.size, 1.0, Color::BLACK);
         s.damage.push(b);
@@ -466,13 +485,13 @@ mod tests {
         }
         assert_eq!(
             s.queue(3).scissor,
-            vec![inner, a],
-            "newest first; the second a is the first one again"
+            vec![a],
+            "the second a is the first one again, and inner is within it"
         );
         assert_eq!(
             s.queue(2).scissor,
-            vec![inner, a],
-            "a is kept though it arrived after the rect it contains"
+            vec![a],
+            "a takes the place of the rect it contains, which arrived first"
         );
 
         // One frame's own list is deduplicated the same way.
@@ -481,6 +500,33 @@ mod tests {
         s.damage.push(inner);
         s.finish(false, 1);
         assert_eq!(s.queue(1).scissor, vec![a], "inner is inside a");
+    }
+
+    #[test]
+    fn overlapping_rects_join_when_that_draws_no_more() {
+        // A strip moving down: each frame's old and new bounds, and the
+        // frames before, are one rect.
+        let mut s = Scene::new(2);
+        s.begin(WINDOW.size, 1.0, Color::BLACK);
+        s.finish(true, 1);
+        for y in [0.0, 5.0] {
+            s.begin(WINDOW.size, 1.0, Color::BLACK);
+            s.damage.push(Rect::new(0.0, y, 100.0, 20.0));
+            s.damage.push(Rect::new(0.0, y + 5.0, 100.0, 20.0));
+            s.finish(false, 1);
+        }
+        assert_eq!(s.queue(1).scissor, vec![Rect::new(0.0, 5.0, 100.0, 25.0)]);
+        assert_eq!(s.queue(2).scissor, vec![Rect::new(0.0, 0.0, 100.0, 30.0)]);
+
+        // Crossing bars: their bounding rect is larger than the two, so
+        // they stay apart.
+        let mut s = scene();
+        s.begin(WINDOW.size, 1.0, Color::BLACK);
+        let (h, v) = (Rect::new(0.0, 20.0, 100.0, 10.0), Rect::new(40.0, 0.0, 10.0, 50.0));
+        s.damage.push(h);
+        s.damage.push(v);
+        s.finish(false, 1);
+        assert_eq!(s.queue(1).scissor, vec![h, v]);
     }
 
     #[test]
