@@ -10,7 +10,7 @@ use wayland::prelude::*;
 
 use crate::Toplevels;
 
-/// A token asked for with [`Toplevels::request_activation_token`].
+/// A token asked for with [`request_activation_token`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TokenRequest(XdgActivationTokenV1);
 
@@ -27,17 +27,37 @@ impl Toplevels {
     pub fn activation_available(&self) -> bool {
         self.activation.is_some()
     }
+}
 
-    /// Ask for a token for starting the app `app_id`. Its answer arrives
-    /// as an [`ActivationToken`] for the returned request. `None` when
-    /// the compositor doesn't offer `xdg_activation_v1`.
-    pub fn request_activation_token(&self, wl: &mut Wayland, app_id: &str) -> Option<TokenRequest> {
-        let activation = self.activation?;
-        let token = activation.get_activation_token(wl);
-        token.set_app_id(wl, app_id);
-        token.commit(wl);
-        Some(TokenRequest(token))
+/// Ask for a token for starting the app `app_id`.
+///
+/// When [`LastInput`] has a live triggering `(seat, serial, surface)`,
+/// `set_serial` and `set_surface` are sent before `commit` so compositors
+/// can validate the request. Its answer arrives as an [`ActivationToken`]
+/// for the returned request. `None` when the compositor doesn't offer
+/// `xdg_activation_v1` (or [`ToplevelsModule`](crate::ToplevelsModule) is
+/// not installed).
+pub fn request_activation_token(app: &mut App, app_id: &str) -> Option<TokenRequest> {
+    if !app.has_resource::<Toplevels>() || !app.has_resource::<Wayland>() {
+        return None;
     }
+    let input = app
+        .has_resource::<LastInput>()
+        .then(|| {
+            let (last, wl) = app.query::<(Res<LastInput>, Res<Wayland>)>();
+            last.get(wl)
+        })
+        .flatten();
+    let (toplevels, mut wl) = app.query::<(Res<Toplevels>, ResMut<Wayland>)>();
+    let activation = toplevels.activation?;
+    let token = activation.get_activation_token(&mut wl);
+    if let Some((seat, serial, surface)) = input {
+        token.set_serial(&mut wl, serial, seat);
+        token.set_surface(&mut wl, surface);
+    }
+    token.set_app_id(&mut wl, app_id);
+    token.commit(&mut wl);
+    Some(TokenRequest(token))
 }
 
 /// A token is ready: its object is done with, and the answer goes out.

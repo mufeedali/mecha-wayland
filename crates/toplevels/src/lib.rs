@@ -24,7 +24,7 @@
 //! hint and the activation token of ours it used; without it, the pid and
 //! token are `None` and nothing is modal. And so is
 //! `xdg_activation_v1`, for tokens that let a started app's window take
-//! focus: see [`Toplevels::request_activation_token`].
+//! focus: see [`request_activation_token`].
 
 use app::prelude::*;
 use wayland::prelude::*;
@@ -32,8 +32,10 @@ use wayland::prelude::*;
 mod activation;
 mod thumbnail;
 
+pub use activation::request_activation_token;
+
 pub mod prelude {
-    pub use crate::activation::{ActivationToken, TokenRequest};
+    pub use crate::activation::{ActivationToken, TokenRequest, request_activation_token};
     pub use crate::thumbnail::Thumbnail;
     pub use crate::{ToplevelId, ToplevelInfo, Toplevels, ToplevelsChanged, ToplevelsModule};
 }
@@ -69,7 +71,7 @@ pub struct ToplevelInfo {
     /// A modal dialog: it blocks input to its parent.
     pub modal: bool,
     /// The activation token it last asked to be activated with, when it
-    /// is one we got (see [`Toplevels::request_activation_token`]): the
+    /// is one we got (see [`request_activation_token`]): the
     /// window an app we started with that token opened.
     pub activation_token: Option<String>,
     /// A counter bumped at each `done` that newly reports `activated`;
